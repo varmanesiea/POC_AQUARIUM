@@ -120,14 +120,14 @@ void lireCapteurs(float dt) {
   }
   // BME eau
   if (okEau) {
-    tempEau = bmeEau.readTemperature() + pertTemp;
+    tempEau = bmeEau.readTemperature();
   } else {
     // simu simple si capteur HS
     float gain = heaterOn ? (pidOut/100.0) * 0.18 * dt : 0;
     float perte = 0.015 * (tempEau - tempAir) * dt;
     tempEau += gain - perte;
-    tempEau += pertTemp;
   }
+  tempEau += pertTemp;
 
   // decroissance perturbation
   if (pertTemp != 0) pertTemp *= 0.985;
