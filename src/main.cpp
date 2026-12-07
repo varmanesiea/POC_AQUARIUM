@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <initializer_list>
 #include <Wire.h>
 #include <Adafruit_BME680.h>
 #include <ESP32Servo.h>
@@ -7,27 +8,32 @@
 #include <ESPAsyncWebServer.h>
 #include <ArduinoJson.h>
 
-const char* ssid = "Aquarium-ESIEA";
-const char* pass = "esiea2026";
+const char* SSID = "Aquarium-ESIEA";
+const char* PASS = "esiea2026";
 
-// broches
 #define SDA_PIN 21
 #define SCL_PIN 22
-#define LED_HEAT   25
-#define LED_PUMP   26
-#define LED_BUB    27
-#define LED_TEMPOK 32
-#define LED_ALARM  33
-#define PIN_SERVO  18
+#define PIN_HEATER   25
+#define PIN_PUMP     26
+#define PIN_BUBBLER  27
+#define PIN_SERVO    18
+constexpr int LED_TEMP_OK = 32;
+constexpr int LED_ALARM = 33;
+SemaphoreHandle_t verrou;
+float temperature1 = NAN;
+float humidite1 = NAN, pression1 = NAN, gaz1 = NAN, gaz2 = NAN;
+bool present1, present2;
+uint32_t derniereLecture;
+int angleManuel = 30;
+bool ouvertureDemandee = false;
 
-Adafruit_BME680 bmeEau;
+Adafruit_BME680 bmeAmbiant;
 Adafruit_BME680 bmeAir;
-bool okEau = false;
+bool okAmbiant = false;
 bool okAir = false;
 
 Servo servo;
 
-// consignes
 float consigneTemp = 25.0;
 float seuilO2Bas = 6.5;
 float seuilO2Haut = 7.8;
@@ -35,7 +41,6 @@ float tempMin = 21.0;
 float tempMax = 29.0;
 float o2Critique = 5.0;
 
-// PID
 float Kp = 18.0;
 float Ki = 0.45;
 float Kd = 4.5;
@@ -53,14 +58,10 @@ bool heaterOn = false;
 bool pumpOn = false;
 bool bubblerOn = false;
 bool alarmOn = false;
-bool tempOk = true;
 int servoAngle = 0;
 bool modeAuto = true;
 bool manHeat = false, manPump = false, manBub = false;
 String alarmMsg = "OK";
-
-float pertO2 = 0;
-float pertTemp = 0;
 
 float puissanceW = 0;
 float energieWh = 0;
@@ -94,80 +95,78 @@ float calcPID(float setpoint, float mesure, float dt) {
   return out;
 }
 
-void lireCapteurs(float dt) {
-  if (okAir && bmeAir.performReading()) {
+void lireAmbiance() {
+  okAmbiant = present1 && bmeAmbiant.performReading();
+  okAir = present2 && bmeAir.performReading();
+  if (okAmbiant) {
+    temperature1 = bmeAmbiant.temperature;
+    humidite1 = bmeAmbiant.humidity;
+    pression1 = bmeAmbiant.pressure / 100.0f;
+    gaz1 = bmeAmbiant.gas_resistance;
+  }
+  if (okAir) {
     tempAir = bmeAir.temperature;
-    pressionAir = bmeAir.pressure / 100.0;
+    pressionAir = bmeAir.pressure / 100.0f;
     humAir = bmeAir.humidity;
+    gaz2 = bmeAir.gas_resistance;
   }
-  if (okEau && bmeEau.performReading()) {
-    tempEau = bmeEau.temperature;
-  } else if (!okEau) {
-    float gain = heaterOn ? (pidOut/100.0) * 0.18 * dt : 0;
-    float perte = 0.015 * (tempEau - tempAir) * dt;
-    tempEau += gain - perte;
-  }
-  tempEau += pertTemp;
+}
 
-  if (pertTemp != 0) pertTemp *= 0.985;
-  if (fabs(pertTemp) < 0.01) pertTemp = 0;
-
-  o2Sat = calcO2Sat(tempEau, pressionAir);
+void simulerAquarium(float dt) {
+  float ambiance = okAir ? tempAir : (okAmbiant ? temperature1 : 21.0f);
+  tempEau += (0.18f * pidOut / 100.0f - 0.015f * (tempEau - ambiance)) * dt;
+  o2Sat = calcO2Sat(tempEau, okAir ? pressionAir : 1013.25f);
   float conso = 0.025 * dt;
-  float apport = bubblerOn ? 0.16 * (o2Sat - o2) * dt : 0.012 * (o2Sat - o2) * dt;
+  float apport;
+  if (bubblerOn) apport = 0.16 * (o2Sat - o2) * dt;
+  else apport = 0.012 * (o2Sat - o2) * dt;
   o2 += apport - conso;
   if (o2 < 1.5) o2 = 1.5;
   if (o2 > o2Sat + 0.5) o2 = o2Sat + 0.5;
-
-  if (pertO2 != 0) pertO2 *= 0.96;
-  if (fabs(pertO2) < 0.01) pertO2 = 0;
 }
 
 void regule(float dt) {
   if (modeAuto) {
     pidOut = calcPID(consigneTemp, tempEau, dt);
-    heaterOn = (pidOut > 2.0);
+    heaterOn = (pidOut > 0.5);
   } else {
     heaterOn = manHeat;
     pidOut = manHeat ? 100.0 : 0.0;
   }
 
-  int duty = (int)((pidOut / 100.0) * 255);
-  ledcWrite(0, heaterOn ? duty : 0);
-
+  digitalWrite(PIN_HEATER, heaterOn);
   if (modeAuto) {
     if (heaterOn) {
       pumpOn = true;
       pumpOffTime = millis();
     } else {
-      pumpOn = (millis() - pumpOffTime) < 8000;
+      pumpOn = pumpOn && (millis() - pumpOffTime) < 8000;
     }
   } else {
     pumpOn = manPump;
   }
-  digitalWrite(LED_PUMP, pumpOn ? HIGH : LOW);
+  digitalWrite(PIN_PUMP, pumpOn ? HIGH : LOW);
 
   if (modeAuto) {
-    float o2r = o2 + pertO2;
-    if (o2r < seuilO2Bas) bubblerOn = true;
-    else if (o2r >= seuilO2Haut) bubblerOn = false;
+    if (o2 < seuilO2Bas) bubblerOn = true;
+    else if (o2 >= seuilO2Haut) bubblerOn = false;
   } else {
     bubblerOn = manBub;
   }
-  digitalWrite(LED_BUB, bubblerOn ? HIGH : LOW);
+  digitalWrite(PIN_BUBBLER, bubblerOn ? HIGH : LOW);
 
+  servoAngle = ouvertureDemandee ? 90 : (modeAuto ? (pumpOn ? 90 : 30) : angleManuel);
   servo.write(servoAngle);
 
-  alarmOn = false;
-  alarmMsg = "OK";
-  tempOk = (tempEau >= tempMin && tempEau <= tempMax);
+  alarmOn = !okAmbiant || !okAir;
+  alarmMsg = alarmOn ? "BME indisponible" : "OK";
   if (tempEau < tempMin) { alarmOn = true; alarmMsg = "Temp basse"; }
   else if (tempEau > tempMax) { alarmOn = true; alarmMsg = "Temp haute"; }
-  else if ((o2 + pertO2) < o2Critique) { alarmOn = true; alarmMsg = "O2 critique"; }
+  else if (o2 < o2Critique) { alarmOn = true; alarmMsg = "O2 critique"; }
 }
 
 void majLeds() {
-  digitalWrite(LED_TEMPOK, tempOk ? HIGH : LOW);
+  digitalWrite(LED_TEMP_OK, tempEau >= tempMin && tempEau <= tempMax);
   if (millis() - lastBlink > 400) {
     lastBlink = millis();
     blinkState = !blinkState;
@@ -176,15 +175,9 @@ void majLeds() {
 }
 
 void calcEnergie(float dt) {
-  float p = 0.8;
-  int nLed = 0;
-  if (heaterOn) nLed++;
-  if (pumpOn)   nLed++;
-  if (bubblerOn) nLed++;
-  if (tempOk)   nLed++;
-  if (alarmOn)  nLed++;
-  p += nLed * 0.066;
-  if (servoAngle > 0) p += 0.15;
+  unsigned leds = int(heaterOn) + int(pumpOn) + int(bubblerOn)
+                + int(tempEau >= tempMin && tempEau <= tempMax) + int(alarmOn && blinkState);
+  float p = 0.8f + leds * 0.012f + 0.15f;
   puissanceW = p;
   energieWh += p * (dt / 3600.0);
 }
@@ -192,18 +185,27 @@ void calcEnergie(float dt) {
 String jsonTele() {
   JsonDocument doc;
   doc["tEau"] = tempEau;
-  doc["tAir"] = tempAir;
-  doc["o2"] = o2 + pertO2;
+  doc["tAir"] = okAir ? tempAir : NAN;
+  doc["tAir1"] = okAmbiant ? temperature1 : NAN;
+  doc["hum1"] = okAmbiant ? humidite1 : NAN;
+  doc["hum2"] = okAir ? humAir : NAN;
+  doc["pression1"] = okAmbiant ? pression1 : NAN;
+  doc["pression2"] = okAir ? pressionAir : NAN;
+  doc["gaz1"] = okAmbiant ? gaz1 : NAN;
+  doc["gaz2"] = okAir ? gaz2 : NAN;
+  doc["eauSimulee"] = true;
+  doc["o2Simule"] = true;
+  doc["energieEstimee"] = true;
+  doc["o2"] = o2;
   doc["o2Sat"] = o2Sat;
   doc["pid"] = pidOut;
   doc["heater"] = heaterOn;
   doc["pump"] = pumpOn;
   doc["bubbler"] = bubblerOn;
-  doc["tempOk"] = tempOk;
   doc["servo"] = servoAngle;
   doc["alarm"] = alarmOn;
   doc["alarmMsg"] = alarmMsg;
-  doc["bme1"] = okEau;
+  doc["bme1"] = okAmbiant;
   doc["bme2"] = okAir;
   doc["power"] = puissanceW;
   doc["energy"] = energieWh;
@@ -222,38 +224,50 @@ String jsonTele() {
 void onWsEvent(AsyncWebSocket* srv, AsyncWebSocketClient* cli,
                AwsEventType type, void* arg, uint8_t* data, size_t len) {
   if (type == WS_EVT_CONNECT) {
-    cli->text(jsonTele());
+    xSemaphoreTake(verrou, portMAX_DELAY);
+    String message = jsonTele();
+    xSemaphoreGive(verrou);
+    cli->text(message);
   } else if (type == WS_EVT_DATA) {
     AwsFrameInfo* info = (AwsFrameInfo*)arg;
-    if (info->final && info->opcode == WS_TEXT) {
+    if (info->final && info->index == 0 && info->len == len && len <= 1024 && info->opcode == WS_TEXT) {
       JsonDocument doc;
       if (deserializeJson(doc, data, len)) return;
+      xSemaphoreTake(verrou, portMAX_DELAY);
       const char* cmd = doc["cmd"] | "";
       if (!strcmp(cmd, "set")) {
-        if (doc["consigne"].is<float>())  consigneTemp = doc["consigne"];
-        if (doc["o2Bas"].is<float>())     seuilO2Bas = doc["o2Bas"];
-        if (doc["o2Haut"].is<float>())    seuilO2Haut = doc["o2Haut"];
-        if (doc["kp"].is<float>())        Kp = doc["kp"];
-        if (doc["ki"].is<float>())        Ki = doc["ki"];
-        if (doc["kd"].is<float>())        Kd = doc["kd"];
-        if (doc["servo"].is<int>())       servoAngle = doc["servo"];
+        ouvertureDemandee = false;
+        float bas = doc["o2Bas"] | seuilO2Bas;
+        float haut = doc["o2Haut"] | seuilO2Haut;
+        if (bas >= 0 && haut <= 20 && bas < haut) {
+          seuilO2Bas = bas;
+          seuilO2Haut = haut;
+        }
+        if (doc["consigne"].is<float>())  consigneTemp = constrain(doc["consigne"].as<float>(), 21.0f, 29.0f);
+        if (doc["kp"].is<float>())        Kp = constrain(doc["kp"].as<float>(), 0.0f, 200.0f);
+        if (doc["ki"].is<float>())        Ki = constrain(doc["ki"].as<float>(), 0.0f, 20.0f);
+        if (doc["kd"].is<float>())        Kd = constrain(doc["kd"].as<float>(), 0.0f, 100.0f);
+        if (doc["servo"].is<int>())       angleManuel = constrain(doc["servo"].as<int>(), 0, 180);
         if (doc["autoMode"].is<bool>())   modeAuto = doc["autoMode"];
         if (doc["manHeat"].is<bool>())    manHeat = doc["manHeat"];
         if (doc["manPump"].is<bool>())    manPump = doc["manPump"];
         if (doc["manBub"].is<bool>())     manBub = doc["manBub"];
       } else if (!strcmp(cmd, "feed")) {
-        servoAngle = 90;
+        ouvertureDemandee = true;
       } else if (!strcmp(cmd, "simO2")) {
-        pertO2 -= 2.2;
+        o2 = max(0.0f, o2 - 2.2f);
       } else if (!strcmp(cmd, "simTemp")) {
-        pertTemp -= 3.0;
+        tempEau = max(0.0f, tempEau - 3.0f);
       } else if (!strcmp(cmd, "reset")) {
-        pertO2 = 0;
-        pertTemp = 0;
+        tempEau = consigneTemp;
+        o2 = 7;
+        lastErr = 0;
+        ouvertureDemandee = false;
         integral = 0;
       } else if (!strcmp(cmd, "resetE")) {
         energieWh = 0;
       }
+      xSemaphoreGive(verrou);
     }
   }
 }
@@ -261,53 +275,42 @@ void onWsEvent(AsyncWebSocket* srv, AsyncWebSocketClient* cli,
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.println("Aquarium start");
+  Serial.println("\n=== AQUARIUM ESIEA ===");
 
-  pinMode(LED_PUMP, OUTPUT);
-  pinMode(LED_BUB, OUTPUT);
-  pinMode(LED_TEMPOK, OUTPUT);
-  pinMode(LED_ALARM, OUTPUT);
-
-  ledcSetup(0, 1000, 8);
-  ledcAttachPin(LED_HEAT, 0);
-
-  ESP32PWM::allocateTimer(2);
+  verrou = xSemaphoreCreateMutex();
+  if (!verrou) ESP.restart();
+  for (int pin : {PIN_HEATER, PIN_PUMP, PIN_BUBBLER, LED_TEMP_OK, LED_ALARM}) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+  }
   servo.setPeriodHertz(50);
-  servo.attach(PIN_SERVO, 500, 2400);
-  servo.write(0);
+  servo.attach(PIN_SERVO, 1000, 2000);
+  servo.write(30);
 
   Wire.begin(SDA_PIN, SCL_PIN);
-  okEau = bmeEau.begin(0x76, &Wire);
-  okAir = bmeAir.begin(0x77, &Wire);
-  Serial.printf("BME eau: %s\n", okEau ? "OK" : "FAIL");
-  Serial.printf("BME air: %s\n", okAir ? "OK" : "FAIL");
-  if (okEau) {
-    bmeEau.setTemperatureOversampling(BME680_OS_8X);
-    bmeEau.setHumidityOversampling(BME680_OS_2X);
-    bmeEau.setPressureOversampling(BME680_OS_4X);
-    bmeEau.setIIRFilterSize(BME680_FILTER_SIZE_3);
-    bmeEau.setGasHeater(320, 150);
-  }
-  if (okAir) {
-    bmeAir.setTemperatureOversampling(BME680_OS_8X);
-    bmeAir.setHumidityOversampling(BME680_OS_2X);
-    bmeAir.setPressureOversampling(BME680_OS_4X);
-    bmeAir.setIIRFilterSize(BME680_FILTER_SIZE_3);
-    bmeAir.setGasHeater(320, 150);
-  }
+  present1 = bmeAmbiant.begin(0x76);
+  present2 = bmeAir.begin(0x77);
+  lireAmbiance();
+  Serial.printf("BME air (0x76): %s\n", okAmbiant ? "OK" : "FAIL");
+  Serial.printf("BME air (0x77): %s\n", okAir ? "OK" : "FAIL");
 
-  if (!LittleFS.begin(true)) Serial.println("LittleFS FAIL");
+  if (!LittleFS.begin(false)) {
+    Serial.println("LittleFS FAIL");
+  }
 
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(ssid, pass);
-  Serial.print("IP: ");
+  WiFi.softAP(SSID, PASS);
+  Serial.print("AP IP: ");
   Serial.println(WiFi.softAPIP());
 
   ws.onEvent(onWsEvent);
   server.addHandler(&ws);
   server.serveStatic("/", LittleFS, "/").setDefaultFile("index.html");
   server.on("/api", HTTP_GET, [](AsyncWebServerRequest* r) {
-    r->send(200, "application/json", jsonTele());
+    xSemaphoreTake(verrou, portMAX_DELAY);
+    String message = jsonTele();
+    xSemaphoreGive(verrou);
+    r->send(200, "application/json", message);
   });
   server.begin();
 
@@ -316,12 +319,18 @@ void setup() {
 }
 
 void loop() {
+  String message;
+  xSemaphoreTake(verrou, portMAX_DELAY);
   unsigned long now = millis();
+  if (now - derniereLecture >= 2000) {
+    derniereLecture = now;
+    lireAmbiance();
+  }
 
   if (now - lastLoop >= 250) {
     float dt = (now - lastLoop) / 1000.0;
     lastLoop = now;
-    lireCapteurs(dt);
+    simulerAquarium(dt);
     regule(dt);
     majLeds();
     calcEnergie(dt);
@@ -329,10 +338,17 @@ void loop() {
 
   if (now - lastWs >= 500) {
     lastWs = now;
-    ws.cleanupClients();
-    if (ws.count() > 0) ws.textAll(jsonTele());
-    Serial.printf("%.2f,%.2f,%.2f,%.1f,%d,%d,%d\n",
-                  tempEau, tempAir, o2, pidOut,
-                  heaterOn?1:0, pumpOn?1:0, bubblerOn?1:0);
+    message = jsonTele();
+
+    Serial.printf("DATA,%lu,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%.2f,%.4f\n",
+                  now, tempEau, tempAir, o2, pidOut,
+                  heaterOn?1:0, pumpOn?1:0, bubblerOn?1:0,
+                  puissanceW, energieWh);
   }
+  xSemaphoreGive(verrou);
+  if (message.length()) {
+    ws.cleanupClients();
+    ws.textAll(message);
+  }
+  delay(1);
 }
