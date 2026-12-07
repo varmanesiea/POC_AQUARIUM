@@ -1,8 +1,8 @@
-// test 5 LEDs - chaque LED s'allume 1s à tour de rôle
+// test 5 LEDs - chaque LED s'allume 1s a tour de role
 #include <Arduino.h>
 
-const int leds[] = {13, 19, 14, 32, 33};
-const char* noms[] = {"SYS", "CHAUFFE", "POMPE", "BULLEUR", "ALARME"};
+const int leds[] = {25, 26, 27, 32, 33};
+const char* noms[] = {"CHAUFFAGE", "POMPE", "BULLEUR", "TEMP_OK", "ALERTE"};
 
 void setup() {
   Serial.begin(115200);

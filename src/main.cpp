@@ -1,6 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
-#include <Adafruit_BME280.h>
+#include <Adafruit_BME680.h>
 #include <ESP32Servo.h>
 #include <WiFi.h>
 #include <LittleFS.h>
@@ -14,28 +14,27 @@ const char* PASS = "esiea2026";
 // ====== PINS ======
 #define SDA_PIN 21
 #define SCL_PIN 22
-#define PIN_HEATER   25   // resistance de chauffe (PWM)
-#define PIN_PUMP     26   // pompe centrifuge
-#define PIN_BUBBLER  27   // bulleur O2
-#define PIN_SERVO    18   // servo moteur
-#define LED_SYS      13   // led 1 systeme
-#define LED_HEAT     19   // led 2 chauffe
-#define LED_PUMP     14   // led 3 pompe
-#define LED_BUB      32   // led 4 bulleur
-#define LED_ALARM    33   // led 5 alarme
+// LEDs = actionneurs (pas de resistance chauffe/pompe/bulleur reels sur ce PoC)
+#define LED_HEAT     25   // LED1 Chauffage (PWM)
+#define LED_PUMP     26   // LED2 Pompe
+#define LED_BUB      27   // LED3 Bulleur
+#define LED_TEMPOK   32   // LED4 Temperature correcte
+#define LED_ALARM    33   // LED5 Alerte
+// Servo (si monte - sinon ignore)
+#define PIN_SERVO    18
 
-// ====== PWM channels ======
-#define CH_HEATER    0
-#define CH_LEDHEAT   1
+// ====== PWM channel LED chauffe ======
+#define CH_HEAT      0
 
-// ====== CAPTEURS ======
-Adafruit_BME280 bmeEau;   // 0x76
-Adafruit_BME280 bmeAir;   // 0x77
+// ====== CAPTEURS BME680 ======
+Adafruit_BME680 bmeEau;   // SDO=GND -> 0x76
+Adafruit_BME680 bmeAir;   // SDO=3V3 -> 0x77
 bool okEau = false;
 bool okAir = false;
 
-// ====== SERVO ======
+// ====== SERVO (optionnel) ======
 Servo servo;
+bool servoActif = true;   // false = pas de servo monte
 
 // ====== CONSIGNES ======
 float consigneTemp = 25.0;
@@ -58,18 +57,20 @@ float tempEau = 25.0;
 float tempAir = 21.0;
 float pressionAir = 1013.0;
 float humAir = 50.0;
+float gazAir = 0;
 float o2 = 7.0;
 float o2Sat = 8.2;
 bool heaterOn = false;
 bool pumpOn = false;
 bool bubblerOn = false;
 bool alarmOn = false;
+bool tempOk = true;
 int servoAngle = 0;
 bool modeAuto = true;
 bool manHeat = false, manPump = false, manBub = false;
 String alarmMsg = "OK";
 
-// perturbations pour demo jury
+// perturbations demo jury
 float pertO2 = 0;
 float pertTemp = 0;
 
@@ -88,7 +89,7 @@ unsigned long lastWs = 0;
 unsigned long lastBlink = 0;
 bool blinkState = false;
 
-// -------- calcul saturation O2 (Benson-Krause simplifie) --------
+// -------- saturation O2 Benson-Krause --------
 float calcO2Sat(float t, float p) {
   if (t < 0) t = 0;
   if (t > 40) t = 40;
@@ -113,27 +114,27 @@ float calcPID(float setpoint, float mesure, float dt) {
 // -------- lecture capteurs --------
 void lireCapteurs(float dt) {
   // BME air
-  if (okAir) {
-    tempAir = bmeAir.readTemperature();
-    pressionAir = bmeAir.readPressure() / 100.0;
-    humAir = bmeAir.readHumidity();
+  if (okAir && bmeAir.performReading()) {
+    tempAir = bmeAir.temperature;
+    pressionAir = bmeAir.pressure / 100.0;
+    humAir = bmeAir.humidity;
+    gazAir = bmeAir.gas_resistance / 1000.0; // kOhm
   }
   // BME eau
-  if (okEau) {
-    tempEau = bmeEau.readTemperature();
-  } else {
-    // simu simple si capteur HS
+  if (okEau && bmeEau.performReading()) {
+    tempEau = bmeEau.temperature;
+  } else if (!okEau) {
+    // simu si capteur HS
     float gain = heaterOn ? (pidOut/100.0) * 0.18 * dt : 0;
     float perte = 0.015 * (tempEau - tempAir) * dt;
     tempEau += gain - perte;
   }
   tempEau += pertTemp;
 
-  // decroissance perturbation
   if (pertTemp != 0) pertTemp *= 0.985;
   if (fabs(pertTemp) < 0.01) pertTemp = 0;
 
-  // calcul O2
+  // O2 (simule - pas de sonde physique)
   o2Sat = calcO2Sat(tempEau, pressionAir);
   float conso = 0.025 * dt;
   float apport;
@@ -158,12 +159,11 @@ void regule(float dt) {
     pidOut = manHeat ? 100.0 : 0.0;
   }
 
-  // chauffe PWM
+  // chauffe PWM sur LED1 (GPIO 25)
   int duty = (int)((pidOut / 100.0) * 255);
-  ledcWrite(CH_HEATER, heaterOn ? duty : 0);
-  ledcWrite(CH_LEDHEAT, heaterOn ? duty : 0);
+  ledcWrite(CH_HEAT, heaterOn ? duty : 0);
 
-  // pompe = suit la chauffe + 8s d'inertie
+  // pompe suit chauffe + 8s inertie
   if (modeAuto) {
     if (heaterOn) {
       pumpOn = true;
@@ -174,7 +174,7 @@ void regule(float dt) {
   } else {
     pumpOn = manPump;
   }
-  digitalWrite(PIN_PUMP, pumpOn ? HIGH : LOW);
+  digitalWrite(LED_PUMP, pumpOn ? HIGH : LOW);
 
   // bulleur hysteresis
   if (modeAuto) {
@@ -184,14 +184,15 @@ void regule(float dt) {
   } else {
     bubblerOn = manBub;
   }
-  digitalWrite(PIN_BUBBLER, bubblerOn ? HIGH : LOW);
+  digitalWrite(LED_BUB, bubblerOn ? HIGH : LOW);
 
   // servo
-  servo.write(servoAngle);
+  if (servoActif) servo.write(servoAngle);
 
-  // alarmes
+  // alarmes + temp ok
   alarmOn = false;
   alarmMsg = "OK";
+  tempOk = (tempEau >= tempMin && tempEau <= tempMax);
   if (tempEau < tempMin) { alarmOn = true; alarmMsg = "Temp basse"; }
   else if (tempEau > tempMax) { alarmOn = true; alarmMsg = "Temp haute"; }
   else if ((o2 + pertO2) < o2Critique) { alarmOn = true; alarmMsg = "O2 critique"; }
@@ -199,13 +200,9 @@ void regule(float dt) {
 
 // -------- leds --------
 void majLeds() {
-  // led 1 systeme = fixe (allumee)
-  digitalWrite(LED_SYS, HIGH);
-  // led 3 pompe
-  digitalWrite(LED_PUMP, pumpOn ? HIGH : LOW);
-  // led 4 bulleur
-  digitalWrite(LED_BUB, bubblerOn ? HIGH : LOW);
-  // led 5 alarme clignotante
+  // LED4 temperature correcte (fixe)
+  digitalWrite(LED_TEMPOK, tempOk ? HIGH : LOW);
+  // LED5 alerte clignotante
   if (millis() - lastBlink > 400) {
     lastBlink = millis();
     blinkState = !blinkState;
@@ -213,20 +210,18 @@ void majLeds() {
   digitalWrite(LED_ALARM, (alarmOn && blinkState) ? HIGH : LOW);
 }
 
-// -------- bilan energie --------
+// -------- bilan energie (estimation - LEDs seules sur le PoC) --------
 void calcEnergie(float dt) {
   float p = 0.8; // base ESP32 + BME + wifi
-  if (heaterOn) p += 25.0 * (pidOut / 100.0);
-  if (pumpOn) p += 4.2;
-  if (bubblerOn) p += 3.0;
-  if (servoAngle > 0) p += 0.15;
-  // leds
-  int nLed = 1;
+  // LEDs 20mA chacune sous 3.3V ~ 0.066W
+  int nLed = 0;
   if (heaterOn) nLed++;
-  if (pumpOn) nLed++;
+  if (pumpOn)   nLed++;
   if (bubblerOn) nLed++;
-  if (alarmOn) nLed++;
-  p += nLed * 0.06;
+  if (tempOk)   nLed++;
+  if (alarmOn)  nLed++;
+  p += nLed * 0.066;
+  if (servoActif && servoAngle > 0) p += 0.15;
   puissanceW = p;
   energieWh += p * (dt / 3600.0);
 }
@@ -236,12 +231,16 @@ String jsonTele() {
   JsonDocument doc;
   doc["tEau"] = tempEau;
   doc["tAir"] = tempAir;
+  doc["pAir"] = pressionAir;
+  doc["hAir"] = humAir;
+  doc["gaz"]  = gazAir;
   doc["o2"] = o2 + pertO2;
   doc["o2Sat"] = o2Sat;
   doc["pid"] = pidOut;
   doc["heater"] = heaterOn;
   doc["pump"] = pumpOn;
   doc["bubbler"] = bubblerOn;
+  doc["tempOk"] = tempOk;
   doc["servo"] = servoAngle;
   doc["alarm"] = alarmOn;
   doc["alarmMsg"] = alarmMsg;
@@ -269,21 +268,22 @@ void onWsEvent(AsyncWebSocket* srv, AsyncWebSocketClient* cli,
   } else if (type == WS_EVT_DATA) {
     AwsFrameInfo* info = (AwsFrameInfo*)arg;
     if (info->final && info->opcode == WS_TEXT) {
+      if (len > 512) return; // garde-fou payload
       JsonDocument doc;
       if (deserializeJson(doc, data, len)) return;
       const char* cmd = doc["cmd"] | "";
       if (!strcmp(cmd, "set")) {
-        if (doc["consigne"].is<float>())  consigneTemp = doc["consigne"];
-        if (doc["o2Bas"].is<float>())     seuilO2Bas = doc["o2Bas"];
-        if (doc["o2Haut"].is<float>())    seuilO2Haut = doc["o2Haut"];
-        if (doc["kp"].is<float>())        Kp = doc["kp"];
-        if (doc["ki"].is<float>())        Ki = doc["ki"];
-        if (doc["kd"].is<float>())        Kd = doc["kd"];
-        if (doc["servo"].is<int>())       servoAngle = doc["servo"];
+        if (doc["consigne"].is<float>())  consigneTemp = constrain((float)doc["consigne"], 15.0f, 32.0f);
+        if (doc["o2Bas"].is<float>())     seuilO2Bas   = constrain((float)doc["o2Bas"], 3.0f, 10.0f);
+        if (doc["o2Haut"].is<float>())    seuilO2Haut  = constrain((float)doc["o2Haut"], 4.0f, 11.0f);
+        if (doc["kp"].is<float>())        Kp = constrain((float)doc["kp"], 0.0f, 100.0f);
+        if (doc["ki"].is<float>())        Ki = constrain((float)doc["ki"], 0.0f, 10.0f);
+        if (doc["kd"].is<float>())        Kd = constrain((float)doc["kd"], 0.0f, 50.0f);
+        if (doc["servo"].is<int>())       servoAngle = constrain((int)doc["servo"], 0, 180);
         if (doc["autoMode"].is<bool>())   modeAuto = doc["autoMode"];
-        if (doc["manHeat"].is<bool>())    manHeat = doc["manHeat"];
-        if (doc["manPump"].is<bool>())    manPump = doc["manPump"];
-        if (doc["manBub"].is<bool>())     manBub = doc["manBub"];
+        if (doc["manHeat"].is<bool>())    manHeat  = doc["manHeat"];
+        if (doc["manPump"].is<bool>())    manPump  = doc["manPump"];
+        if (doc["manBub"].is<bool>())     manBub   = doc["manBub"];
       } else if (!strcmp(cmd, "feed")) {
         servoAngle = 90;
       } else if (!strcmp(cmd, "simO2")) {
@@ -307,37 +307,42 @@ void setup() {
   delay(300);
   Serial.println("\n=== AQUARIUM ESIEA ===");
 
-  // pins leds
-  pinMode(LED_SYS, OUTPUT);
+  // pins LEDs digitales
   pinMode(LED_PUMP, OUTPUT);
   pinMode(LED_BUB, OUTPUT);
+  pinMode(LED_TEMPOK, OUTPUT);
   pinMode(LED_ALARM, OUTPUT);
-  pinMode(PIN_PUMP, OUTPUT);
-  pinMode(PIN_BUBBLER, OUTPUT);
 
-  // PWM chauffe + led chauffe
-  ledcSetup(CH_HEATER, 1000, 8);
-  ledcAttachPin(PIN_HEATER, CH_HEATER);
-  ledcSetup(CH_LEDHEAT, 1000, 8);
-  ledcAttachPin(LED_HEAT, CH_LEDHEAT);
+  // PWM LED chauffage
+  ledcSetup(CH_HEAT, 1000, 8);
+  ledcAttachPin(LED_HEAT, CH_HEAT);
 
-  // servo
-  ESP32PWM::allocateTimer(2);
-  servo.setPeriodHertz(50);
-  servo.attach(PIN_SERVO, 500, 2400);
-  servo.write(0);
+  // servo (facultatif)
+  if (servoActif) {
+    ESP32PWM::allocateTimer(2);
+    servo.setPeriodHertz(50);
+    servo.attach(PIN_SERVO, 500, 2400);
+    servo.write(0);
+  }
 
-  // I2C + BME
+  // I2C + BME680
   Wire.begin(SDA_PIN, SCL_PIN);
   okEau = bmeEau.begin(0x76, &Wire);
   okAir = bmeAir.begin(0x77, &Wire);
   Serial.printf("BME eau (0x76): %s\n", okEau ? "OK" : "FAIL");
   Serial.printf("BME air (0x77): %s\n", okAir ? "OK" : "FAIL");
+  auto cfg = [](Adafruit_BME680& b) {
+    b.setTemperatureOversampling(BME680_OS_8X);
+    b.setHumidityOversampling(BME680_OS_2X);
+    b.setPressureOversampling(BME680_OS_4X);
+    b.setIIRFilterSize(BME680_FILTER_SIZE_3);
+    b.setGasHeater(320, 150);
+  };
+  if (okEau) cfg(bmeEau);
+  if (okAir) cfg(bmeAir);
 
   // LittleFS
-  if (!LittleFS.begin(true)) {
-    Serial.println("LittleFS FAIL");
-  }
+  if (!LittleFS.begin(true)) Serial.println("LittleFS FAIL");
 
   // WiFi AP
   WiFi.mode(WIFI_AP);
@@ -362,7 +367,6 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
-  // regulation toutes les 250ms
   if (now - lastLoop >= 250) {
     float dt = (now - lastLoop) / 1000.0;
     lastLoop = now;
@@ -372,12 +376,10 @@ void loop() {
     calcEnergie(dt);
   }
 
-  // websocket toutes les 500ms
   if (now - lastWs >= 500) {
     lastWs = now;
     ws.cleanupClients();
     if (ws.count() > 0) ws.textAll(jsonTele());
-    // log serie CSV
     Serial.printf("DATA,%lu,%.2f,%.2f,%.2f,%.1f,%d,%d,%d,%.2f,%.4f\n",
                   now, tempEau, tempAir, o2, pidOut,
                   heaterOn?1:0, pumpOn?1:0, bubblerOn?1:0,
