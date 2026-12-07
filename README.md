@@ -1,78 +1,51 @@
-# POC Aquarium Connecté — ESIEA
+# PoC Aquarium connecté - ESIEA
 
-PoC aquarium connecté : régulation température (PID), oxygénation simulée (bulleur), suivi web temps réel. Les actionneurs sont représentés par des LEDs (PoC breadboard).
+Projet groupe : régulation température d'un aquarium avec un ESP32, interface web.
 
-## Équipe
-- Isham HANEEFA
-- Maxime OSORIO
-- Virgin RAVEENDRAN
-- Sadek MADANI-FRIEDLANDER
+Membres : Isham HANEEFA, Maxime OSORIO, Virgin RAVEENDRAN, Sadek MADANI-FRIEDLANDER.
 
 ## Matériel
 - ESP32 DevKit v1
-- 2x BME680 (I2C, 0x76 pour eau SDO=GND, 0x77 pour air SDO=3V3)
-- 1x servo moteur SG90 (optionnel, pour nourrisseur)
-- 5x LEDs + résistances 330 Ω
-- Alim USB 5V
+- 2 x BME680 (I2C)
+- 5 LEDs + résistances 330 Ω (représentent les actionneurs sur la breadboard)
+- 1 servo SG90 (nourrisseur)
 
 ## Brochage BME680
-| Broche | BME680 n°1 (eau) | BME680 n°2 (air) |
-|---|---|---|
-| VCC | 3V3 | 3V3 |
-| GND | GND | GND |
-| SDA | GPIO 21 | GPIO 21 |
-| SCL | GPIO 22 | GPIO 22 |
-| SDO | GND (→ 0x76) | 3V3 (→ 0x77) |
-| CS  | 3V3 | 3V3 |
+Les 2 capteurs partagent le bus I2C sur SDA=21, SCL=22. L'adresse se choisit avec la broche SDO :
+- BME680 n°1 (eau) : SDO = GND -> 0x76
+- BME680 n°2 (air) : SDO = 3V3 -> 0x77
+
+CS des deux est à 3V3 (force le mode I2C).
 
 ## Brochage LEDs
-| LED | Fonction | GPIO | Résistance |
-|---|---|---|---|
-| LED 1 | Chauffage (PWM) | GPIO 25 | 330 Ω |
-| LED 2 | Pompe centrifuge | GPIO 26 | 330 Ω |
-| LED 3 | Bulleur d'oxygène | GPIO 27 | 330 Ω |
-| LED 4 | Température correcte | GPIO 32 | 330 Ω |
-| LED 5 | Alerte | GPIO 33 | 330 Ω |
+| LED | Fonction | GPIO |
+|---|---|---|
+| 1 | Chauffage (PWM) | 25 |
+| 2 | Pompe | 26 |
+| 3 | Bulleur | 27 |
+| 4 | Température correcte | 32 |
+| 5 | Alerte | 33 |
 
-## Servo (facultatif)
-| Broche | GPIO |
-|---|---|
-| Signal servo | GPIO 18 |
+Servo sur GPIO 18.
 
-Pour désactiver le servo, mettre `servoActif = false` dans `src/main.cpp`.
-
-## Les 4 fonctions
-1. Capteur température (BME680 eau) → PID → LED Chauffage PWM + LED Pompe
-2. Modèle Benson-Krause (simulé) → calcul O2 dissous → LED Bulleur (hystérésis)
-3. Envoi temps réel sur interface web (WebSocket)
-4. Boucle PID pour la température + LED Température correcte (verte si T ∈ [21°C, 29°C])
-
-## Build & flash (PlatformIO)
-```bash
-pio run --target uploadfs
-pio run --target upload
+## Build
+PlatformIO :
+```
+pio run -t uploadfs
+pio run -t upload
 pio device monitor
 ```
 
-## Build & flash (Arduino IDE)
-1. `Fichier → Préférences → URLs supplémentaires` : `https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json`
-2. `Gestionnaire de cartes` → installer `esp32`
-3. Libs à installer : `Adafruit BME680 Library`, `Adafruit Unified Sensor`, `ESP32Servo`, `ArduinoJson`, `ESPAsyncWebServer` (par mathieucarbou), `AsyncTCP` (par mathieucarbou)
-4. Copier `src/main.cpp` dans un dossier `main/main.ino`, ouvrir, sélectionner carte `ESP32 Dev Module`, port série, puis téléverser
-5. LittleFS : installer le plugin `arduino-esp32fs-plugin` pour uploader `data/` (sinon utiliser PlatformIO pour `uploadfs`)
+Arduino IDE : copier `src/main.cpp` dans un dossier `main/main.ino`, installer les libs (BME680, Unified Sensor, ESP32Servo, ArduinoJson, ESPAsyncWebServer de mathieucarbou, AsyncTCP de mathieucarbou), carte "ESP32 Dev Module". Pour les fichiers web il faut le plugin LittleFS, sinon passer par PlatformIO.
 
-## Interface web
-- WiFi AP : `Aquarium-ESIEA` / `esiea2026`
-- URL : http://192.168.4.1
+## Interface
+Le PC/tel se connecte au WiFi `Aquarium-ESIEA` (mdp `esiea2026`) et ouvre http://192.168.4.1
 
-## Démo jury
-- Bouton "Sim chute O2" → LED Bulleur s'allume
-- Bouton "Sim froid" → LED Chauffage PWM + LED Pompe s'allument
-- Bouton "Nourrir" → servo tourne à 90°
+## Demo
+Boutons dans l'UI :
+- Nourrir : le servo tourne à 90°
+- Sim chute O2 : force l'O2 à descendre, le bulleur s'allume
+- Sim froid : baisse la température, le PID remet la chauffe
 
-## Consommation (estimation LEDs seules)
-| Mode | Puissance |
-|---|---|
-| Veille ESP32 + 2 BME680 + WiFi | ~0.8 W |
-| + 1 LED | +0.07 W |
-| Pic max (5 LEDs + servo) | ~1.3 W |
+## Tests
+Un fichier par composant dans `tests/`. Voir `tests/README.md`.

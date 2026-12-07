@@ -88,6 +88,7 @@ function update(d) {
   document.getElementById('l2').classList.toggle('on', d.heater);
   document.getElementById('l3').classList.toggle('on', d.pump);
   document.getElementById('l4').classList.toggle('on', d.bubbler);
+  document.getElementById('l1').classList.toggle('on', d.tempOk);
   document.getElementById('l5').classList.toggle('on', d.alarm);
 
   const al = document.getElementById('alarm');
@@ -132,7 +133,6 @@ function draw() {
   serie(hist.t, 18, 32, '#f97316');
 }
 
-// demo offline (sans ESP32)
 function demo() {
   let t = 23.8, o = 6.4, e = 0.1;
   setInterval(() => {

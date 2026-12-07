@@ -1,26 +1,21 @@
-# Tests unitaires composants
+# Tests par composant
 
-Chaque fichier teste 1 composant en isolation. Pour lancer un test :
+Un fichier `.cpp` par bloc matériel, à flasher seul à la place de `main.cpp`.
 
-```bash
-# PlatformIO : un environnement par test
-pio run -e test_leds --target upload
-pio run -e test_bme --target upload
-pio run -e test_servo --target upload
-pio run -e test_heater --target upload
-pio run -e test_relais --target upload
-pio run -e test_wifi --target upload
+Avec PlatformIO :
+```
+pio run -e test_leds -t upload
+pio run -e test_bme -t upload
+pio run -e test_servo -t upload
+pio run -e test_heater -t upload
+pio run -e test_relais -t upload
+pio run -e test_wifi -t upload
 ```
 
-Ou en Arduino IDE : créer un dossier `test_leds/` et renommer `test_leds.cpp` → `test_leds.ino`, idem pour chaque test.
-
-## Liste des tests
-
-| Fichier | Composant | Résultat attendu |
-|---|---|---|
-| `test_leds.cpp` | 5 LEDs (GPIO 25, 26, 27, 32, 33) | chaque LED s'allume 1s à tour de rôle |
-| `test_bme.cpp` | 2x BME680 (0x76, 0x77) | T/P/H/Gaz affichés série toutes les 1s |
-| `test_servo.cpp` | Servo GPIO 18 | balayage 0° → 90° → 180° → 0° |
-| `test_heater.cpp` | LED Chauffage PWM GPIO 25 | rampe 0% → 100% → 0% sur 10s |
-| `test_relais.cpp` | LED Pompe GPIO 26 + LED Bulleur GPIO 27 | ON/OFF alternés 2s |
-| `test_wifi.cpp` | AP WiFi | SSID `Aquarium-ESIEA` visible |
+Résumé :
+- `test_leds` : allume chaque LED 1 s à tour de rôle (GPIO 25, 26, 27, 32, 33)
+- `test_bme` : affiche T/P/H des 2 BME680 toutes les secondes
+- `test_servo` : balaye 0° -> 90° -> 180° -> 0°
+- `test_heater` : rampe PWM sur la LED chauffage (GPIO 25)
+- `test_relais` : alterne LED pompe (26) et LED bulleur (27)
+- `test_wifi` : monte l'AP `Aquarium-ESIEA`, vérifier avec un téléphone
