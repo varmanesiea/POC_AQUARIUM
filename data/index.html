@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Aquarium ESIEA</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Aquarium Connecté <span>ESIEA</span></h1>
+  <div id="status" class="badge warn">Connexion...</div>
+  <div id="alarm" class="badge ok">Nominal</div>
+</header>
+
+<main>
+  <section class="grid">
+    <div class="card">
+      <h3>Température eau</h3>
+      <div class="val"><span id="tEau">--</span>°C</div>
+      <small>Consigne <span id="consigneLbl">25</span>°C | Air <span id="tAir">--</span>°C</small>
+    </div>
+    <div class="card">
+      <h3>Oxygène dissous</h3>
+      <div class="val"><span id="o2">--</span> mg/L</div>
+      <small>Sat <span id="o2Sat">--</span> | Seuil <span id="o2BasLbl">6.5</span></small>
+    </div>
+    <div class="card">
+      <h3>Commande PID</h3>
+      <div class="val"><span id="pid">0</span>%</div>
+      <small>Kp Ki Kd</small>
+    </div>
+    <div class="card">
+      <h3>Énergie</h3>
+      <div class="val"><span id="power">0</span> W</div>
+      <small>Cumul <span id="energy">0</span> Wh</small>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>État matériel</h3>
+    <div class="leds">
+      <div class="l"><span class="led green on" id="l1"></span>Système (GPIO13)</div>
+      <div class="l"><span class="led orange" id="l2"></span>Chauffe (GPIO19)</div>
+      <div class="l"><span class="led blue" id="l3"></span>Pompe (GPIO14)</div>
+      <div class="l"><span class="led cyan" id="l4"></span>Bulleur (GPIO32)</div>
+      <div class="l"><span class="led red" id="l5"></span>Alarme (GPIO33)</div>
+      <div class="l"><span class="badge small" id="servoVal">0°</span>Servo (GPIO18)</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Courbes</h3>
+    <canvas id="chart" width="700" height="260"></canvas>
+    <div class="legend">
+      <span class="dT">Temp</span> <span class="dO">O2</span> <span class="dP">PID</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Paramètres</h3>
+    <div class="row">
+      <button id="btnAuto" class="active" onclick="setMode(true)">Auto</button>
+      <button id="btnMan" onclick="setMode(false)">Manuel</button>
+    </div>
+    <div class="form">
+      <label>Consigne °C <input type="number" step="0.5" id="iConsigne" value="25"></label>
+      <label>Seuil O2 bas <input type="number" step="0.1" id="iO2bas" value="6.5"></label>
+      <label>Seuil O2 haut <input type="number" step="0.1" id="iO2haut" value="7.8"></label>
+      <label>Servo ° <input type="number" step="5" id="iServo" value="0"></label>
+      <label>Kp <input type="number" step="0.5" id="iKp" value="18"></label>
+      <label>Ki <input type="number" step="0.05" id="iKi" value="0.45"></label>
+      <label>Kd <input type="number" step="0.5" id="iKd" value="4.5"></label>
+    </div>
+    <div id="manPanel" class="row hide">
+      <button id="mH" onclick="togMan('H')">Chauffe</button>
+      <button id="mP" onclick="togMan('P')">Pompe</button>
+      <button id="mB" onclick="togMan('B')">Bulleur</button>
+    </div>
+    <button class="primary" onclick="apply()">Appliquer</button>
+    <hr>
+    <h3>Démo jury</h3>
+    <div class="row">
+      <button onclick="cmd('feed')">Nourrir</button>
+      <button class="warn" onclick="cmd('simO2')">Sim chute O2</button>
+      <button class="warn" onclick="cmd('simTemp')">Sim froid</button>
+      <button onclick="cmd('reset')">Reset perturb</button>
+      <button onclick="cmd('resetE')">Reset énergie</button>
+    </div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
